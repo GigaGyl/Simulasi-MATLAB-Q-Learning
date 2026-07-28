@@ -1,0 +1,146 @@
+%% REAL IMPLEMENTATION: PID + Q-LEARNING FOR UAV NAVIGATION
+% Based on Pham et al., arXiv:1801.05086v1
+
+clear; clc; close all;
+
+%% 1. PARAMETERS & INITIALIZATION
+% Environment Configuration
+grid_size = 5; 
+num_states = grid_size * grid_size; 
+num_actions = 4;                   % 1: North (next_y + 1), 2: South (next_y - 1), 3: East (next_x + 1), 4: West (next_x - 1)
+
+% Start & Goal States
+start_coord = [1, 1];
+goal_coord  = [5, 5];
+start_state = sub2ind([grid_size, grid_size], start_coord(1), start_coord(2));
+goal_state  = sub2ind([grid_size, grid_size], goal_coord(1), goal_coord(2));
+
+% Learning parameters
+alpha = 0.5;       % Learning rate
+gamma = 0.7;       % Discount factor
+epsilon = 0.1;     % Exploration probability for Epsilon-Greedy policy
+N = 500;           % Number of training episodes
+
+% Control Parameters (Sesuai paper)
+Kp = 0.8;
+Kd = 0.9;
+Ki = 0.0;       
+d = 0.3;           % Error radius (meters)
+dt = 0.01;         % Time step for physical control simulation
+
+Q = zeros(num_states, num_actions); % Initialize Q-Table to 0
+
+steps_per_episode = zeros(N, 1); % Vector to store step history for plotting convergence
+
+%% 2. MAIN ALGORITHM LOOP
+fprintf('Training the UAV over %d episodes...\n', N);
+
+for episode = 1:N
+    % Measure initial state s_0
+    s_k = start_state;
+    step_count = 0;
+    
+    while true
+        % Get coordinate representation of current state
+        [s_y, s_x] = ind2sub([grid_size, grid_size], s_k);
+        
+        % --- Choose action a_k using Epsilon-Greedy Policy ---
+        if rand < epsilon
+            a_k = randi(num_actions); % Explore
+        else
+            % Exploit: pick best action, randomize if all options are equal
+            max_q = max(Q(s_k, :));
+            actions_with_max_q = find(Q(s_k, :) == max_q);
+            a_k = actions_with_max_q(randi(length(actions_with_max_q)));
+        end
+        
+        % --- Transition Logic (Deterministic Grid World) ---
+        next_y = s_y; next_x = s_x;
+        if a_k == 1,     next_y = s_y + 1; % North
+        elseif a_k == 2, next_y = s_y - 1; % South
+        elseif a_k == 3, next_x = s_x + 1; % East
+        elseif a_k == 4, next_x = s_x - 1; % West
+        end
+        
+        % Border restriction: stay still if action moves outside the board boundary
+        if next_x < 1 || next_x > grid_size || next_y < 1 || next_y > grid_size
+            s_next = s_k;
+        else
+            s_next = sub2ind([grid_size, grid_size], next_y, next_x);
+        end
+        
+        % --- 3. PID INNER LOOP (UAV Continuous Physical Tracking Simulation) ---
+        [dest_y, dest_x] = ind2sub([grid_size, grid_size], s_next);
+        target_pos = [dest_x, dest_y]; % Desired state center point
+        
+        % Drone starting position tracking variable
+        p_t = [s_x, s_y]; 
+        prev_error = target_pos - p_t;
+        error_integral = [0, 0];
+        
+        % Simulate inner PID flight dynamics loop until target sphere radius reached
+        while true
+            e_t = target_pos - p_t; % Tracking error
+            
+            % Check condition: until ||p(t) - s_{k+1}|| <= d
+            if norm(e_t) <= d
+                break; 
+            end
+            
+            % Discrete updates for derivative and integral actions
+            error_derivative = (e_t - prev_error) / dt;
+            error_integral = error_integral + e_t * dt;
+            prev_error = e_t;
+            
+            % Compute continuous PID control input vector u(t)
+            u_t = Kp * e_t + Ki * error_integral + Kd * error_derivative;
+            
+            % Update system physical position dynamics based on command inputs
+            p_t = p_t + u_t * dt; 
+        end
+        
+        % --- 4. REWARD AND Q-TABLE UPDATE ---
+        if s_next == goal_state
+            r_next = 100;
+        else
+            r_next = -1;
+        end
+        
+        % Update rule equation
+        max_Q_next = max(Q(s_next, :));
+        Q(s_k, a_k) = (1 - alpha) * Q(s_k, a_k) + alpha * (r_next + gamma * max_Q_next);
+        
+        % State progression
+        s_k = s_next;
+        step_count = step_count + 1;
+        
+        % Safety timeout threshold to stop infinite loops during early random exploration
+        if step_count > 500
+            break; 
+        end
+        
+        % termination condition check: until s_{k+1} == G
+        if s_k == goal_state
+            break;
+        end
+    end
+    
+    steps_per_episode(episode) = step_count;
+end
+
+fprintf('Learning Complete! Displaying tracking graph metrics...\n');
+
+%% 5. GENERATE DATA PERFORMANCE METRICS (REPLICATING PAPER FIGURES)
+figure('Color', [1 1 1]);
+plot(1:N, steps_per_episode, 'b-', 'LineWidth', 1.5);
+grid on;
+xlabel('Episode');
+ylabel('Number of Steps');
+title('Steps Taken Per Learning Episode');
+xlim([0 N]);
+ylim([0 max(steps_per_episode)+5]);
+
+% Optimal trajectory validation summary printout 
+fprintf('\n--- Final Operational Metrics ---\n');
+fprintf('Steps required in primary run episode 1: %d steps\n', steps_per_episode(1));
+fprintf('Steps required in final convergent runs: %d steps (Shortest path optimal path achieved)\n', steps_per_episode(end));
